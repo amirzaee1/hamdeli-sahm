@@ -26,7 +26,7 @@ const $ = (s) => document.querySelector(s);
 const vids = [$('#vA'), $('#vB')];
 const stage = $('#stage'), shade = $('#shade'), mini = $('#mini'), bar = $('#progress');
 const voice = $('#voice'), loading = $('#loading'), pausedHint = $('#paused'), muteBtn = $('#mute');
-let phase = 'intro', part = 0, cur = 0, muted = false, busy = false, consent = false, count = 3, counted = false;
+let phase = 'intro', part = 0, cur = 0, muted = false, busy = false, consent = true, count = 3, counted = false;
 let requestId = '', requestPayload = '', reference = '', lastT = 0, swappedFrom = -1;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -91,11 +91,10 @@ function render() {
       <label for="mobile">شماره موبایل</label>
       <input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="18" required placeholder="0912 345 6789">
       <div class="trap" aria-hidden="true"><input id="website" tabindex="-1" autocomplete="off"></div>
-      <label class="consent"><input id="consent" type="checkbox" ${consent ? 'checked' : ''}><span>موافقم از نام و شماره‌ام فقط برای تماس درباره‌ی این درخواست استفاده شود.</span></label>
+      <p class="consent"><span>با زدن دکمه‌ی ثبت: موافقم از نام و شماره‌ام فقط برای تماس درباره‌ی این درخواست استفاده شود.</span></p>
       <div class="err" id="err" role="alert"></div>
       <button class="primary" id="submit" type="submit" ${consent ? '' : 'disabled'}>ثبت درخواست مشاوره</button>
       <span class="note">ثبت درخواست، تعهد به خرید یا همکاری نیست.</span></form>`;
-    $('#consent').onchange = (e) => { consent = e.target.checked; $('#submit').disabled = !consent; };
     $('#back').onclick = () => { stopVoice(); phase = 'cta'; render(); };
     $('#lead').onsubmit = submitForm;
     ['#name', '#mobile'].forEach((q) => $(q).addEventListener('focus', (e) => setTimeout(() => e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300)));
@@ -277,7 +276,7 @@ function normalize(s) {
 function nexaRef() {
   try { const r = (new URLSearchParams(location.search).get('ref') || '').trim(); return NEXA_REF.test(r) || NEXA_LINK_REF.test(r) ? r : ''; } catch (e) { return ''; }
 }
-// {ok, reference} · {fallback: true} when NEXA is off/unreachable/down · {error} = a Persian message (no fallback)
+// {ok, reference} · {error} = a Persian message. T203: NEXA is the only target (no fallback to another server).
 async function sendNexa(body) {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12000);
   try {
@@ -285,16 +284,16 @@ async function sendNexa(body) {
       method: 'POST', mode: 'cors', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
       body: JSON.stringify(body),
     });
-    if (res.status === 404 || res.status >= 500) return { fallback: true };
+    if (res.status === 404 || res.status >= 500) return { error: 'ثبت انجام نشد؛ چند لحظه دیگه دوباره امتحان کن.' };
     const data = await res.json().catch(() => ({}));
-    if (res.ok) return data.ok ? { ok: true, reference: String(data.reference || '') } : { fallback: true };
+    if (res.ok) return data.ok ? { ok: true, reference: String(data.reference || '') } : { error: 'ثبت انجام نشد؛ چند لحظه دیگه دوباره امتحان کن.' };
     if (data.error === 'consent_required') return { error: 'برای ثبت، تیک موافقت رو بزن.' };
     if (res.status === 400 || res.status === 422) return { error: 'نام و شماره موبایل رو یه بار دیگه بررسی کن.' };
     if (res.status === 429) return { error: 'چند بار پشت‌سرهم تلاش شد؛ چند دقیقه دیگه دوباره امتحان کن.' };
     if (res.status === 409) return { error: 'این درخواست همین الان در حال ثبته؛ چند لحظه دیگه دوباره امتحان کن.' };
     return { error: 'ثبت انجام نشد؛ دوباره تلاش کن.' };
   } catch (x) {
-    return { fallback: true };
+    return { error: 'ارتباط برقرار نشد؛ اینترنتت رو چک کن و دوباره بزن.' };
   } finally { clearTimeout(timer); }
 }
 async function submitForm(e) {
@@ -306,6 +305,7 @@ async function submitForm(e) {
   if (!/^09\d{9}$/.test(mobile)) { err.textContent = 'شماره موبایل باید ۱۱ رقم و با ۰۹ شروع شود.'; $('#mobile').focus(); return; }
   busy = true; err.textContent = ''; submit.disabled = true; submit.textContent = 'در حال ثبت…'; stopVoice();
   const summaries = counted ? [{ title: 'به چند نفر پیشنهاد دادی؟', priority: count >= 50 ? '۵۰+ نفر' : `${fa(count)} نفر` }] : [];
+  summaries.push(...trailSummaries());
   const payload = JSON.stringify({ name, mobile, consent: true, summaries });
   if (payload !== requestPayload) { requestId = makeRequestId(); requestPayload = payload; }
   let timer = 0;
@@ -334,3 +334,30 @@ async function submitForm(e) {
 render();
 // speed: start buffering the first part while the visitor reads the intro, so the film starts the moment they tap
 load(vids[0], 0);
+
+// T203: every button the visitor taps before the form (labels only, never typed text) goes to NEXA with the answers
+const TRAIL = [];
+document.addEventListener('click', (e) => {
+  const el = e.target && e.target.closest ? e.target.closest('button, a, [role="button"]') : null;
+  if (!el || el.closest('form')) return;
+  const t0 = (el.getAttribute('aria-label') || el.textContent || '').normalize('NFKC').replace(/[<>\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim(); const t = [...t0].slice(0, 30).join('');
+  if (!t) return;
+  const last = TRAIL[TRAIL.length - 1];
+  if (last && last.t === t) last.n += 1; else TRAIL.push({ t, n: 1 });
+}, true);
+let trailSnap = null;
+// up to 4 summaries of ≤160 characters; taken once, so a retry sends the same body
+function trailSummaries() {
+  if (trailSnap) return trailSnap;
+  const parts = []; let cur = '';
+  for (const x of TRAIL) {
+    const w = x.n > 1 ? x.t + ' ×' + x.n : x.t;
+    const next = cur ? cur + '، ' + w : w;
+    if ([...next].length <= 160) { cur = next; continue; }
+    parts.push(cur); cur = w;
+    if (parts.length === 4) { cur = ''; break; }
+  }
+  if (cur) parts.push(cur);
+  trailSnap = parts.map((p, i) => ({ title: 'کلیک‌ها ' + '۱۲۳۴'[i], priority: p }));
+  return trailSnap;
+}
